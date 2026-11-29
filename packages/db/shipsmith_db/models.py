@@ -52,6 +52,7 @@ class Project(Base):
     healthcheck_timeout_seconds = Column(Integer, nullable=False, default=10)
     healthcheck_expected_status = Column(Integer, nullable=False, default=200)
     flags_file_path = Column(Text, nullable=False)
+    flags_version = Column(Integer, nullable=False, default=0, server_default="0")
     pre_deploy_command = Column(Text)
     post_deploy_command = Column(Text)
     migration_service = Column(String(128), nullable=False, default="")

@@ -753,7 +753,12 @@ async def update_project(
         )
 
     project.updated_at = datetime.utcnow()
-    
+    if (
+        "flags_file_path" in update_data
+        and update_data["flags_file_path"] != old_values["flags_file_path"]
+    ):
+        project.flags_version = (project.flags_version or 0) + 1
+
     audit = ProjectAudit(
         project_id=project.id,
         action="update",

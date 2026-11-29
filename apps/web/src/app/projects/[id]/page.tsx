@@ -2229,18 +2229,17 @@ shipsmith-agent`}
                 <div>
                   <span className="text-gray-500 text-xs block mb-2">
                     <FileCode className="w-3 h-3 inline mr-1" />
-                    shipsmith.yaml (optional)
+                    Environment variables (optional)
                   </span>
                   <pre className="bg-gray-900 text-gray-100 rounded-md p-3 text-xs font-mono overflow-x-auto">
-{`# shipsmith.yaml - Place in your workdir
-core_url: "http://your-core-host:8000/api/v1"
-agent_token: "your-agent-token"
-workdir: "${project.deploy_workdir}"
+{`export SHIPSMITH_CORE_URL="http://your-core-host:8000/api/v1"
+export SHIPSMITH_AGENT_TOKEN="your-agent-token"
+export SHIPSMITH_WORKDIR="${project.deploy_workdir}"
 
 # Polling intervals (optional, defaults shown)
-poll_interval_seconds: 30
-heartbeat_interval_seconds: 30
-flags_sync_interval_seconds: 30`}
+export SHIPSMITH_POLL_INTERVAL=30
+export SHIPSMITH_HEARTBEAT_INTERVAL=30
+export SHIPSMITH_FLAGS_INTERVAL=30`}
                   </pre>
                 </div>
 

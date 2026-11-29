@@ -1,3 +1,5 @@
+import hashlib
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -146,3 +148,90 @@ class TestFeatureFlags:
         all_keys = [f["key"] for f in all_flags]
         assert "normal_flag" in all_keys
         assert "archived_flag" in all_keys
+
+    def test_project_revision_advances_when_non_latest_flag_changes(
+        self, client: TestClient, auth_headers, test_session, test_project
+    ):
+        def create_flag(key, enabled):
+            response = client.post(
+                f"/api/v1/projects/{test_project.id}/flags",
+                headers=auth_headers,
+                json={"key": key, "enabled": enabled},
+            )
+            assert response.status_code == 201
+            return response.json()
+
+        first = create_flag("first", True)
+        for enabled in (False, True):
+            response = client.patch(
+                f"/api/v1/flags/{first['id']}",
+                headers=auth_headers,
+                json={"enabled": enabled},
+            )
+            assert response.status_code == 200
+            first = response.json()
+        second = create_flag("second", False)
+        assert first["version"] == 3
+        assert second["version"] == 1
+
+        test_project.agent_token_hash = hashlib.sha256(b"agent-token").hexdigest()
+        test_session.commit()
+        agent_headers = {"Authorization": "Bearer agent-token"}
+        synced = client.get(
+            "/api/v1/agents/flags/sync",
+            headers=agent_headers,
+            params={"current_version": 3},
+        ).json()
+        assert synced["changed"] is True
+        assert synced["version"] == 4
+
+        response = client.patch(
+            f"/api/v1/flags/{second['id']}",
+            headers=auth_headers,
+            json={"enabled": True},
+        )
+        assert response.status_code == 200
+        synced = client.get(
+            "/api/v1/agents/flags/sync",
+            headers=agent_headers,
+            params={"current_version": 4},
+        ).json()
+        assert synced["changed"] is True
+        assert synced["version"] == 5
+        assert synced["flags"] == {"first": True, "second": True}
+
+        snapshot = client.get(
+            f"/api/v1/projects/{test_project.id}/flags/snapshot",
+            headers=auth_headers,
+        ).json()
+        assert snapshot["version"] == 5
+
+        assert client.post(
+            f"/api/v1/flags/{second['id']}/archive",
+            headers=auth_headers,
+        ).status_code == 200
+        synced = client.get(
+            "/api/v1/agents/flags/sync",
+            headers=agent_headers,
+            params={"current_version": 5},
+        ).json()
+        assert synced["version"] == 6
+        assert synced["flags"] == {"first": True}
+
+        assert client.delete(
+            f"/api/v1/flags/{first['id']}", headers=auth_headers
+        ).status_code == 200
+        synced = client.get(
+            "/api/v1/agents/flags/sync",
+            headers=agent_headers,
+            params={"current_version": 6},
+        ).json()
+        assert synced["version"] == 7
+        assert synced["flags"] == {}
+        unchanged = client.get(
+            "/api/v1/agents/flags/sync",
+            headers=agent_headers,
+            params={"current_version": 7},
+        ).json()
+        assert unchanged["changed"] is False
+        assert unchanged["flags"] is None

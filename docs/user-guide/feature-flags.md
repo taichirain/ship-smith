@@ -9,7 +9,7 @@ Feature Flag 是 ShipSmith 的核心功能之一，允许你在运行时动态�
         │
         ▼
   Core API → 更新 feature_flags 表
-           → flag.version += 1
+           → flag.version += 1，project.flags_version += 1
            → 记录 flag_audits
         │
         ▼
@@ -37,13 +37,9 @@ Agent 在目标服务器上维护一个 JSON 文件（路径在项目创建时�
 
 ```json
 {
-  "version": 3,
-  "updated_at": "2026-05-09T12:00:00Z",
-  "flags": {
-    "new-checkout-flow": true,
-    "dark-mode": false,
-    "payment-v2": true
-  }
+  "new-checkout-flow": true,
+  "dark-mode": false,
+  "payment-v2": true
 }
 ```
 
@@ -62,11 +58,11 @@ npm install @shipsmith/sdk
 ### 初始化
 
 ```typescript
-import { createFlagClient } from '@shipsmith/sdk';
+import { createFlagsClient } from '@shipsmith/sdk';
 
-const client = createFlagClient({
+const client = createFlagsClient({
   flagsFilePath: '/var/lib/shipsmith/myapp/flags.json',
-  ttlMs: 5000,  // 缓存有效期 5 秒
+  cacheTTL: 5000,  // 缓存有效期 5 秒
 });
 ```
 
@@ -84,38 +80,29 @@ if (client.isEnabled('new-checkout-flow')) {
 const allFlags = client.getAllFlags();
 // { "new-checkout-flow": true, "dark-mode": false, ... }
 
-// 手动刷新
-await client.refresh();
+// 清除缓存；下次读取时重新加载文件
+client.clearCache();
 ```
 
 ### 缓存策略
 
 - **基于 mtime**：首次读取后缓存文件 mtime，后续检查 mtime 是否变化
-- **TTL 控制**：通过 `ttlMs` 参数控制最大缓存时间（默认 5000ms）
+- **TTL 控制**：通过 `cacheTTL` 参数控制最大缓存时间（默认 1000ms）
 - **安全兜底**：文件不存在或解析失败时所有 Flag 返回 `false`
 
 ### 完整示例
 
 ```typescript
-import { createFlagClient } from '@shipsmith/sdk';
+import { createFlagsClient } from '@shipsmith/sdk';
 import express from 'express';
 
 const app = express();
-const flags = createFlagClient({
+const flags = createFlagsClient({
   flagsFilePath: '/var/lib/shipsmith/myapp/flags.json',
 });
 
-// 中间件：每次请求刷新 Flag
-app.use(async (req, res, next) => {
-  await flags.refresh();
-  // 将 Flag 客户端注入请求对象
-  req.flags = flags;
-  next();
-});
-
-// 路由中使用 Flag
 app.get('/api/checkout', (req, res) => {
-  if (req.flags.isEnabled('new-checkout-flow')) {
+  if (flags.isEnabled('new-checkout-flow')) {
     res.json({ version: 'v2', features: ['express-checkout'] });
   } else {
     res.json({ version: 'v1' });

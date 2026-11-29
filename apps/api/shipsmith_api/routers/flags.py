@@ -16,6 +16,10 @@ from ..schemas import (
 router = APIRouter(prefix="", tags=["flags"])
 
 
+def _bump_project_flags_version(project):
+    project.flags_version = (project.flags_version or 0) + 1
+
+
 def _import_db_models():
     import sys
     import os
@@ -72,15 +76,17 @@ async def get_flags_snapshot(
         .all()
     )
 
-    max_version = max((f.version for f in flags), default=0)
     flags_dict = {f.key: f.enabled for f in flags}
+    updated_at = max(
+        [f.updated_at for f in flags] + [project.updated_at],
+    )
 
     return {
         "project_id": project_id,
-        "version": max_version,
+        "version": project.flags_version,
         "flags_count": len(flags),
         "flags": flags_dict,
-        "updated_at": max((f.updated_at for f in flags), default=None),
+        "updated_at": updated_at,
     }
 
 
@@ -117,6 +123,7 @@ async def create_flag(
             existing.enabled = data.enabled
             existing.description = data.description
             existing.version += 1
+            _bump_project_flags_version(project)
             existing.updated_by = current_user.get("username")
             existing.updated_at = datetime.utcnow()
             
@@ -147,6 +154,7 @@ async def create_flag(
     )
     db.add(flag)
     db.flush()
+    _bump_project_flags_version(project)
 
     audit = FlagAudit(
         project_id=project_id,
@@ -170,7 +178,7 @@ async def update_flag(
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    _, FeatureFlag, FlagAudit = _import_db_models()
+    Project, FeatureFlag, FlagAudit = _import_db_models()
 
     flag = db.query(FeatureFlag).filter(FeatureFlag.id == flag_id).first()
     if not flag:
@@ -197,6 +205,8 @@ async def update_flag(
         flag.description = data.description
 
     if changed:
+        project = db.query(Project).filter(Project.id == flag.project_id).first()
+        _bump_project_flags_version(project)
         audit = FlagAudit(
             project_id=flag.project_id,
             flag_key=flag.key,
@@ -221,7 +231,7 @@ async def archive_flag(
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    _, FeatureFlag, _ = _import_db_models()
+    Project, FeatureFlag, _ = _import_db_models()
 
     flag = db.query(FeatureFlag).filter(FeatureFlag.id == flag_id).first()
     if not flag:
@@ -233,6 +243,8 @@ async def archive_flag(
     if flag.archived:
         return {"ok": True, "message": "Flag already archived"}
 
+    project = db.query(Project).filter(Project.id == flag.project_id).first()
+    _bump_project_flags_version(project)
     flag.archived = True
     flag.archived_at = datetime.utcnow()
     flag.archived_by = current_user.get("username")
@@ -255,7 +267,7 @@ async def unarchive_flag(
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    _, FeatureFlag, _ = _import_db_models()
+    Project, FeatureFlag, _ = _import_db_models()
 
     flag = db.query(FeatureFlag).filter(FeatureFlag.id == flag_id).first()
     if not flag:
@@ -267,6 +279,8 @@ async def unarchive_flag(
     if not flag.archived:
         return {"ok": True, "message": "Flag already active"}
 
+    project = db.query(Project).filter(Project.id == flag.project_id).first()
+    _bump_project_flags_version(project)
     flag.archived = False
     flag.archived_at = None
     flag.archived_by = None
@@ -290,7 +304,7 @@ async def delete_flag(
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
-    _, FeatureFlag, _ = _import_db_models()
+    Project, FeatureFlag, _ = _import_db_models()
 
     flag = db.query(FeatureFlag).filter(FeatureFlag.id == flag_id).first()
     if not flag:
@@ -299,6 +313,8 @@ async def delete_flag(
             detail="Flag not found",
         )
 
+    project = db.query(Project).filter(Project.id == flag.project_id).first()
+    _bump_project_flags_version(project)
     db.delete(flag)
     db.commit()
 

@@ -798,9 +798,9 @@ async def sync_flags(
         .all()
     )
 
-    max_version = max((f.version for f in flags), default=0)
+    version = project.flags_version if project else 0
 
-    if max_version == current_version:
+    if version == current_version:
         return {
             "version": current_version,
             "flags": None,
@@ -811,7 +811,7 @@ async def sync_flags(
     flags_dict = {f.key: f.enabled for f in flags}
 
     return {
-        "version": max_version,
+        "version": version,
         "flags": flags_dict,
         "changed": True,
         "flags_file_path": project.flags_file_path if project else None,

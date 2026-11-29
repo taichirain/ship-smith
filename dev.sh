@@ -35,7 +35,7 @@ show_help() {
     echo "  db-reset          Drop and recreate database (DESTRUCTIVE)"
     echo "  start-api         Start FastAPI server (port 8000)"
     echo "  start-web         Start Next.js server (port 3000)"
-    echo "  start-agent       Start Agent (requires AGENT_TOKEN env)"
+    echo "  start-agent       Start Agent (requires SHIPSMITH_AGENT_TOKEN and SHIPSMITH_WORKDIR)"
     echo "  package-agent     Build agent binary with PyInstaller"
     echo "  all               Start API and Web in parallel"
     echo "  help              Show this help"
