@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "shipsmith-cli"
+version = "0.1.0"
+description = "Lightweight API client for ShipSmith deployments"
+requires-python = ">=3.10"
+dependencies = ["httpx>=0.27,<1"]
+
+[project.scripts]
+shipsmith = "shipsmith_cli.main:main"
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["shipsmith_cli*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -68,6 +68,21 @@ npm run dev
 
 默认账号: `admin` / `admin123`
 
+## 命令行客户端（CLI）
+
+除了 Web Panel，也可以安装轻量用户端 CLI（Python >=3.10）：
+
+```bash
+pipx install ./packages/cli
+shipsmith login --url http://127.0.0.1:8000 --username admin
+shipsmith projects
+shipsmith deploy 7 --commit <git-sha>
+```
+
+部署必须显式指定 commit，默认确认目标并等待结果；CI 使用 `--yes`。
+CLI 复用 Core API，不直接操作 Docker、数据库或修改项目配置。
+完整用法、认证和日志限制见 [CLI 使用说明](packages/cli/README.md)，设计见 [CLI 架构](docs/cli-architecture.md)。
+
 ## 单机多项目（P0 推荐用法）
 
 同一台机器上跑多个项目时，**一个项目一个独立 Agent 实例**。实例之间使用不同的
