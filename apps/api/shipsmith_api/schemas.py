@@ -449,6 +449,16 @@ class DeploymentLogResponse(BaseModel):
         from_attributes = True
 
 
+class DeploymentLogFeedItem(DeploymentLogResponse):
+    cursor: int
+
+
+class DeploymentLogFeedResponse(BaseModel):
+    items: List[DeploymentLogFeedItem]
+    next_cursor: int
+    has_more: bool
+
+
 class FeatureFlagBase(BaseModel):
     key: str = Field(..., max_length=64)
     enabled: bool = Field(default=False)

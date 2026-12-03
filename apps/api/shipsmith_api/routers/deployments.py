@@ -7,7 +7,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from ..deps import get_db, get_current_user
-from ..schemas import DeploymentResponse, DeploymentLogResponse
+from ..schemas import DeploymentResponse, DeploymentLogResponse, DeploymentLogFeedResponse
 
 
 router = APIRouter(prefix="/deployments", tags=["deployments"])
@@ -63,6 +63,47 @@ async def get_deployment_logs(
     
     logs = query.order_by(DeploymentLog.seq.asc()).limit(limit).all()
     return [DeploymentLogResponse.model_validate(l) for l in logs]
+
+
+@router.get("/{deployment_id}/logs/feed", response_model=DeploymentLogFeedResponse)
+async def get_deployment_log_feed(
+    deployment_id: int,
+    after_cursor: int = Query(default=0, ge=0),
+    limit: int = Query(default=1000, ge=1, le=5000),
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    Deployment, _, _, _ = _import_db_models()
+    from shipsmith_db import DeploymentLogEvent
+
+    if not db.query(Deployment).filter(Deployment.id == deployment_id).first():
+        raise HTTPException(status_code=404, detail="Deployment not found")
+
+    events = (
+        db.query(DeploymentLogEvent)
+        .filter(
+            DeploymentLogEvent.deployment_id == deployment_id,
+            DeploymentLogEvent.cursor > after_cursor,
+        )
+        .order_by(DeploymentLogEvent.cursor.asc())
+        .limit(limit + 1)
+        .all()
+    )
+    page = events[:limit]
+    return {
+        "items": [{
+            "id": event.log_id,
+            "deployment_id": event.deployment_id,
+            "deployment_target_id": event.deployment_target_id,
+            "seq": event.seq,
+            "phase": event.phase,
+            "content": event.content,
+            "created_at": event.created_at,
+            "cursor": event.cursor,
+        } for event in page],
+        "next_cursor": page[-1].cursor if page else after_cursor,
+        "has_more": len(events) > limit,
+    }
 
 
 @router.get("/{deployment_id}/detail")
@@ -161,6 +202,8 @@ async def get_deployment_detail(
     deployment_data["webhook_delivery_id"] = deployment.webhook_delivery_id
     deployment_data["total_logs"] = total_logs
     deployment_data["last_log_seq"] = last_log.seq if last_log else None
+    deployment_data["log_cursor_version"] = 1
+    deployment_data["last_log_cursor"] = deployment.log_cursor
     deployment_data["targets"] = targets_data
     deployment_data["target_stats"] = {
         "total": len(targets),
@@ -326,7 +369,7 @@ async def download_deployment_logs(
     logs = (
         db.query(DeploymentLog)
         .filter(DeploymentLog.deployment_id == deployment_id)
-        .order_by(DeploymentLog.seq.asc())
+        .order_by(DeploymentLog.seq.asc(), DeploymentLog.id.asc())
         .all()
     )
 
@@ -344,7 +387,7 @@ async def download_deployment_logs(
     for log in logs:
         phase_str = f"[{log.phase or 'unknown'}]" if log.phase else ""
         timestamp_str = log.created_at.strftime("%Y-%m-%d %H:%M:%S") if log.created_at else ""
-        prefix = f"{timestamp_str} {phase_str}".strip()
+        prefix = f"{timestamp_str} [target={log.deployment_target_id} seq={log.seq}] {phase_str}".strip()
         if prefix:
             buffer.write(f"{prefix}  ")
         buffer.write(log.content)
@@ -362,4 +405,3 @@ async def download_deployment_logs(
             "Content-Disposition": f'attachment; filename="{filename}"',
         },
     )
-

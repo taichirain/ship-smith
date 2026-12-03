@@ -82,6 +82,7 @@ shipsmith deploy 7 --commit <git-sha>
 部署必须显式指定 commit，默认确认目标并等待结果；CI 使用 `--yes`。
 CLI 复用 Core API，不直接操作 Docker、数据库或修改项目配置。
 完整用法、认证和日志限制见 [CLI 使用说明](packages/cli/README.md)，设计见 [CLI 架构](docs/cli-architecture.md)。
+新版 Core 使用按部署入库的日志事件游标，供 CLI/Web 跟踪多 target 和补传日志；升级需先停旧 Core 写入并执行数据库迁移 `0027`，不能新旧 Core 混跑。协议、兼容性与升级顺序见 [部署日志游标](docs/deployment-log-cursor.md)。
 
 ## 单机多项目（P0 推荐用法）
 

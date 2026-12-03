@@ -139,10 +139,21 @@ export interface Deployment {
 export interface DeploymentLog {
   id: number;
   deployment_id: number;
+  deployment_target_id?: number | null;
   seq: number;
   phase: string | null;
   content: string;
   created_at: string;
+}
+
+export interface DeploymentLogFeedItem extends DeploymentLog {
+  cursor: number;
+}
+
+export interface DeploymentLogFeed {
+  items: DeploymentLogFeedItem[];
+  next_cursor: number;
+  has_more: boolean;
 }
 
 export interface FeatureFlag {
@@ -395,6 +406,7 @@ export interface DeploymentTarget {
 export interface DeploymentDetailWithTargets extends Deployment {
   total_logs?: number;
   last_log_seq?: number;
+  log_cursor_version?: number;
   targets?: DeploymentTarget[];
   target_stats?: {
     total: number;
@@ -1016,6 +1028,13 @@ export const api = {
       ? `/v1/deployments/${id}/logs?after_seq=${afterSeq}`
       : `/v1/deployments/${id}/logs`;
     return request<DeploymentLog[]>('GET', path);
+  },
+
+  async getDeploymentLogsFeed(id: number, afterCursor: number = 0, limit: number = 1000): Promise<DeploymentLogFeed> {
+    return request<DeploymentLogFeed>(
+      'GET',
+      `/v1/deployments/${id}/logs/feed?after_cursor=${afterCursor}&limit=${limit}`,
+    );
   },
 
   async retryDeployment(deploymentId: number): Promise<Deployment> {

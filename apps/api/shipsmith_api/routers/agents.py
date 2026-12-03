@@ -38,13 +38,31 @@ def _cleanup_expired_tasks(db: Session):
     Deployment, _, _, _, DeploymentTarget, _ = _import_db_models()
     now = _get_now()
 
-    expired_running = (
-        db.query(DeploymentTarget)
+    candidate_ids = [row[0] for row in (
+        db.query(DeploymentTarget.deployment_id)
         .filter(
             DeploymentTarget.status == "running",
             DeploymentTarget.lease_expires_at.isnot(None),
             DeploymentTarget.lease_expires_at < now,
         )
+        .distinct()
+        .all()
+    )]
+    # Acquire parents in a consistent order before touching any target rows.
+    # Recheck leases afterwards: a heartbeat may have won the parent lock.
+    if candidate_ids:
+        db.query(Deployment).filter(Deployment.id.in_(candidate_ids)).order_by(
+            Deployment.id.asc()
+        ).populate_existing().with_for_update().all()
+    expired_running = (
+        db.query(DeploymentTarget)
+        .filter(
+            DeploymentTarget.deployment_id.in_(candidate_ids),
+            DeploymentTarget.status == "running",
+            DeploymentTarget.lease_expires_at.isnot(None),
+            DeploymentTarget.lease_expires_at < now,
+        )
+        .populate_existing()
         .all()
     )
 
@@ -58,7 +76,7 @@ def _cleanup_expired_tasks(db: Session):
         affected_deployments.add(dt.deployment_id)
 
     db.flush()
-    for deployment_id in affected_deployments:
+    for deployment_id in sorted(affected_deployments):
         _advance_rolling_deployment(db, deployment_id)
         db.flush()
         deployment = db.query(Deployment).filter(Deployment.id == deployment_id).first()
@@ -214,6 +232,8 @@ async def start_task(
             Deployment.id == task_id,
             Deployment.project_id == project_id,
         )
+        .populate_existing()
+        .with_for_update()
         .first()
     )
 
@@ -285,6 +305,8 @@ async def refresh_task_heartbeat(
             Deployment.id == task_id,
             Deployment.project_id == project_id,
         )
+        .populate_existing()
+        .with_for_update()
         .first()
     )
 
@@ -334,7 +356,7 @@ async def append_task_logs(
     current_agent: dict = Depends(get_current_agent),
 ):
     Deployment, _, _, _, DeploymentTarget, _ = _import_db_models()
-    from shipsmith_db import DeploymentLog
+    from shipsmith_db import DeploymentLog, DeploymentLogEvent
 
     project_id = current_agent["project_id"]
     agent_id = current_agent["agent_id"]
@@ -345,6 +367,10 @@ async def append_task_logs(
             Deployment.id == task_id,
             Deployment.project_id == project_id,
         )
+        # Serialize *all* targets of this deployment through commit. Allocating
+        # an ordinary sequence/ID does not serialize commit visibility.
+        .populate_existing()
+        .with_for_update()
         .first()
     )
 
@@ -383,9 +409,14 @@ async def append_task_logs(
     )
 
     if existing:
-        existing.content = data.get("content", existing.content)
-        existing.phase = phase or existing.phase
+        content = data.get("content", existing.content)
+        updated_phase = phase or existing.phase
+        changed = existing.content != content or existing.phase != updated_phase
+        existing.content = content
+        existing.phase = updated_phase
+        log = existing
     else:
+        changed = True
         log = DeploymentLog(
             deployment_id=task_id,
             deployment_target_id=deployment_target.id,
@@ -394,6 +425,20 @@ async def append_task_logs(
             content=data.get("content", ""),
         )
         db.add(log)
+
+    if changed:
+        db.flush()  # Materialize the original log ID and timestamp for the snapshot.
+        deployment.log_cursor += 1
+        db.add(DeploymentLogEvent(
+            deployment_id=task_id,
+            cursor=deployment.log_cursor,
+            log_id=log.id,
+            deployment_target_id=log.deployment_target_id,
+            seq=log.seq,
+            phase=log.phase,
+            content=log.content,
+            created_at=log.created_at,
+        ))
 
     if data.get("content"):
         if not deployment.log_excerpt:
@@ -491,6 +536,8 @@ async def finish_task(
             Deployment.id == task_id,
             Deployment.project_id == project_id,
         )
+        .populate_existing()
+        .with_for_update()
         .first()
     )
 

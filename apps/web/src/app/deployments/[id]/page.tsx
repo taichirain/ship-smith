@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useRef, useMemo } from 'react';
+import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import {
@@ -29,7 +29,7 @@ import {
 import AppLayout from '@/components/AppLayout';
 import StatusBadge from '@/components/StatusBadge';
 import DeploymentFailurePanel from '@/components/DeploymentFailurePanel';
-import { api, Deployment, DeploymentLog, DeploymentDetailWithTargets } from '@/lib/api';
+import { api, DeploymentLog, DeploymentDetailWithTargets } from '@/lib/api';
 import { parseApiTimestamp } from '@/lib/datetime';
 
 function formatDate(dateStr: string | null) {
@@ -79,6 +79,17 @@ function containsError(content: string): boolean {
   );
 }
 
+interface LogSession {
+  deploymentId: number;
+  active: boolean;
+  generation: number;
+  busy: boolean;
+  cursor: number;
+  lastSeq: number;
+  feedEnabled: boolean;
+  logs: Map<number, DeploymentLog>;
+}
+
 export default function DeploymentDetailPage() {
   const params = useParams();
   const deploymentId = Number(params.id);
@@ -88,81 +99,104 @@ export default function DeploymentDetailPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
-  const [lastLogSeq, setLastLogSeq] = useState<number>(-1);
+  const sessionRef = useRef<LogSession | null>(null);
   const [expandedPhases, setExpandedPhases] = useState<Set<string>>(
     new Set(PHASE_ORDER),
   );
   const logsEndRef = useRef<HTMLDivElement>(null);
   const autoScrollRef = useRef(true);
+  const autoRefreshRef = useRef(true);
 
   const [retrying, setRetrying] = useState(false);
   const [copied, setCopied] = useState(false);
   const [rollingBack, setRollingBack] = useState(false);
 
-  const loadDeployment = async () => {
+  // One reader owns both the applied rows and their cursor. React state is only
+  // a rendered snapshot: never use a captured state cursor for the next request.
+  const refresh = useCallback(async (session: LogSession) => {
+    if (!session.active || session.busy) return;
+    session.busy = true;
+    const generation = session.generation;
+    const isCurrent = () => session.active && sessionRef.current === session && session.generation === generation;
     try {
-      const data = await api.getDeploymentDetail(deploymentId);
+      const data = await api.getDeploymentDetail(session.deploymentId);
+      if (!isCurrent()) return;
       setDeployment(data);
-      return data;
-    } catch (err: any) {
-      setError(err.message || 'Failed to load deployment');
-      return null;
-    }
-  };
+      // Use this response directly, not deployment state awaiting a render.
+      if (data.log_cursor_version === 1) session.feedEnabled = true;
 
-  const loadLogs = async (incremental: boolean = false) => {
-    try {
-      const logsData = await api.getDeploymentLogs(
-        deploymentId,
-        incremental && lastLogSeq >= 0 ? lastLogSeq : undefined,
-      );
-
-      if (logsData.length > 0) {
-        const maxSeq = Math.max(...logsData.map((l) => l.seq));
-        setLastLogSeq(maxSeq);
-
-        if (incremental) {
-          setLogs((prev) => [...prev, ...logsData]);
-        } else {
-          setLogs(logsData);
+      if (session.feedEnabled) {
+        let hasMore = true;
+        while (hasMore && isCurrent()) {
+          const page = await api.getDeploymentLogsFeed(session.deploymentId, session.cursor);
+          if (!isCurrent()) return;
+          // A bad/non-advancing page must not spin forever or skip unapplied rows.
+          let previousCursor = session.cursor;
+          for (const item of page.items) {
+            if (!Number.isSafeInteger(item.cursor) || item.cursor <= previousCursor || item.deployment_id !== session.deploymentId) {
+              throw new Error('Invalid deployment log feed cursor');
+            }
+            previousCursor = item.cursor;
+          }
+          if (!Number.isSafeInteger(page.next_cursor) || page.next_cursor !== previousCursor || (page.has_more && page.next_cursor <= session.cursor)) {
+            throw new Error('Invalid deployment log feed page');
+          }
+          for (const item of page.items) session.logs.set(item.id, item);
+          setLogs(Array.from(session.logs.values()));
+          // Commit exactly this page, after applying it. Later-page failures or
+          // pause/navigation leave the next unread page available for retry.
+          session.cursor = page.next_cursor;
+          hasMore = page.has_more;
         }
+      } else {
+        const items = await api.getDeploymentLogs(session.deploymentId, session.lastSeq >= 0 ? session.lastSeq : undefined);
+        if (!isCurrent()) return;
+        for (const item of items) {
+          session.logs.set(item.id, item);
+          session.lastSeq = Math.max(session.lastSeq, item.seq);
+        }
+        setLogs(Array.from(session.logs.values()));
       }
+      if (isCurrent()) setError(null);
     } catch (err: any) {
-      setError(err.message || 'Failed to load logs');
-    }
-  };
-
-  const loadInitialData = async () => {
-    try {
-      setLoading(true);
-      const deploymentData = await loadDeployment();
-      if (deploymentData) {
-        await loadLogs(false);
-      }
-      setError(null);
-    } catch (err: any) {
-      setError(err.message || 'Failed to load deployment');
+      if (isCurrent()) setError(err.message || 'Failed to load deployment logs');
     } finally {
-      setLoading(false);
+      session.busy = false;
+      if (isCurrent()) setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    loadInitialData();
-  }, [deploymentId]);
+    const session: LogSession = {
+      deploymentId, active: true, generation: 0, busy: false,
+      cursor: 0, lastSeq: -1, feedEnabled: false, logs: new Map(),
+    };
+    sessionRef.current = session;
+    setDeployment(null);
+    setLogs([]);
+    setError(null);
+    setLoading(true);
+    void refresh(session);
+    return () => { session.active = false; };
+  }, [deploymentId, refresh]);
 
   useEffect(() => {
-    if (!autoRefresh || !deployment || deployment.status !== 'running') {
-      return;
-    }
-
-    const interval = setInterval(async () => {
-      await loadDeployment();
-      await loadLogs(true);
+    if (!autoRefresh) return;
+    // Poll queued/running AND terminal deployments: agents can upload late logs.
+    const interval = setInterval(() => {
+      const session = sessionRef.current;
+      if (session && autoRefreshRef.current) void refresh(session);
     }, 3000);
-
     return () => clearInterval(interval);
-  }, [autoRefresh, deployment?.status, deploymentId, lastLogSeq]);
+  }, [autoRefresh, deploymentId, refresh]);
+
+  const toggleAutoRefresh = () => {
+    // Invalidate an in-flight response immediately, rather than waiting for an
+    // effect cleanup. Resume/manual refresh will retry from the applied cursor.
+    if (sessionRef.current) sessionRef.current.generation += 1;
+    autoRefreshRef.current = !autoRefreshRef.current;
+    setAutoRefresh(autoRefreshRef.current);
+  };
 
   useEffect(() => {
     if (autoScrollRef.current) {
@@ -186,16 +220,15 @@ export default function DeploymentDetailPage() {
   };
 
   const handleManualRefresh = async () => {
-    await loadDeployment();
-    await loadLogs(true);
+    const session = sessionRef.current;
+    if (session) await refresh(session);
   };
 
   const handleRetry = async () => {
     try {
       setRetrying(true);
       await api.retryDeployment(deploymentId);
-      await loadDeployment();
-      await loadLogs(true);
+      await handleManualRefresh();
     } catch (err: any) {
       setError(err.message || 'Failed to retry deployment');
     } finally {
@@ -208,8 +241,7 @@ export default function DeploymentDetailPage() {
     try {
       setRollingBack(true);
       await api.rollbackProject(deployment.project_id, deploymentId);
-      loadDeployment();
-      loadLogs(true);
+      await handleManualRefresh();
     } catch (err: any) {
       setError(err.message || 'Failed to rollback');
     } finally {
@@ -321,8 +353,7 @@ export default function DeploymentDetailPage() {
               </div>
             </div>
             <div className="flex items-center gap-2">
-              {isRunning && (
-                <>
+              <>
                   <button
                     onClick={handleManualRefresh}
                     className="btn btn-secondary text-sm"
@@ -334,7 +365,7 @@ export default function DeploymentDetailPage() {
                     Refresh
                   </button>
                   <button
-                    onClick={() => setAutoRefresh(!autoRefresh)}
+                    onClick={toggleAutoRefresh}
                     className={`btn text-sm ${
                       autoRefresh ? 'btn-primary' : 'btn-secondary'
                     }`}
@@ -351,8 +382,7 @@ export default function DeploymentDetailPage() {
                       </>
                     )}
                   </button>
-                </>
-              )}
+              </>
               {(deployment.status === 'failed' || deployment.status === 'cancelled') && (
                 <button
                   onClick={handleRetry}
@@ -611,6 +641,16 @@ export default function DeploymentDetailPage() {
             </div>
           </div>
 
+          {error && <p role="alert" className="mb-3 text-sm text-red-600">{error}</p>}
+          {deployment.log_cursor_version !== 1 && !sessionRef.current?.feedEnabled && (
+            <p className="mb-3 text-xs text-amber-700">
+              Legacy Core log polling: late lower-sequence logs and edits to existing entries may be missed. Upgrade Core for cursor-based logs.
+            </p>
+          )}
+          <p className="mb-3 text-xs text-gray-500">
+            {autoRefresh ? 'Checking for new logs every 3 seconds, including after deployment completion.' : 'Automatic log refresh is paused.'}
+          </p>
+
           {logs.length === 0 ? (
             <div className="text-center py-8 text-gray-500">
               No logs available yet.
@@ -622,7 +662,7 @@ export default function DeploymentDetailPage() {
             </div>
           ) : (
             <div className="space-y-3">
-              {PHASE_ORDER.map((phase) => {
+              {[...PHASE_ORDER, ...Array.from(groupedLogs.keys()).filter((phase) => !PHASE_ORDER.includes(phase))].map((phase) => {
                 const phaseLogs = groupedLogs.get(phase);
                 if (!phaseLogs || phaseLogs.length === 0) return null;
 
@@ -685,6 +725,9 @@ export default function DeploymentDetailPage() {
                                   : ''
                               }`}
                             >
+                              <span className="text-gray-500 mr-2">
+                                [target {log.deployment_target_id ?? 'legacy'} / seq {log.seq}]
+                              </span>
                               {log.content}
                             </div>
                           ))}

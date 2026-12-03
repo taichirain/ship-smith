@@ -37,18 +37,35 @@ def cleanup_heartbeats(db: Session, retention_days: int = None) -> Dict[str, Any
 
 
 def cleanup_deployment_logs(db: Session, retention_days: int = None) -> Dict[str, Any]:
-    _, DeploymentLog, _, _, _, _ = _import_db_models()
+    from shipsmith_db import Deployment, DeploymentLog, DeploymentLogEvent
     settings = get_settings()
     days = retention_days if retention_days is not None else settings.deployment_logs_retention_days
     cutoff = datetime.utcnow() - timedelta(days=days)
 
-    deleted = db.query(DeploymentLog).filter(DeploymentLog.created_at < cutoff).delete(synchronize_session=False)
+    # Match log retention for snapshots without resetting the durable cursor.
+    # Lock affected parents first, in the same order as agent writers, so a
+    # correction cannot race retention and re-publish an already expired log.
+    candidate_ids = {
+        row[0] for model in (DeploymentLog, DeploymentLogEvent)
+        for row in db.query(model.deployment_id).filter(model.created_at < cutoff).distinct().all()
+    }
+    if candidate_ids:
+        db.query(Deployment).filter(Deployment.id.in_(candidate_ids)).order_by(
+            Deployment.id.asc()
+        ).with_for_update().all()
+    deleted = db.query(DeploymentLog).filter(
+        DeploymentLog.deployment_id.in_(candidate_ids), DeploymentLog.created_at < cutoff,
+    ).delete(synchronize_session=False)
+    deleted_events = db.query(DeploymentLogEvent).filter(
+        DeploymentLogEvent.deployment_id.in_(candidate_ids), DeploymentLogEvent.created_at < cutoff,
+    ).delete(synchronize_session=False)
     db.commit()
 
     logger.info(f"Cleaned up {deleted} deployment logs older than {days} days")
     return {
         "table": "deployment_logs",
         "deleted_count": deleted,
+        "deleted_event_count": deleted_events,
         "retention_days": days,
         "cutoff_time": cutoff.isoformat(),
     }

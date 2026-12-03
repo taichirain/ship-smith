@@ -11,14 +11,14 @@ import sys
 from . import __version__
 from .client import ApiClient
 from .config import CliError, ConfigStore, default_config_path, resolve_connection
-from .tracking import FAILURE, WaitTimeout, track
+from .tracking import FAILURE, WaitTimeout, supports_feed, track
 
 
 PROJECT_FIELDS = ("id", "name", "environment", "git_repo", "git_branch", "health_status",
                   "agent_last_seen_at", "current_commit_hash", "last_deployment_status")
 DEPLOY_FIELDS = ("id", "project_id", "kind", "status", "commit_hash", "previous_commit_hash",
                  "queued_at", "started_at", "finished_at", "failure_phase", "error_code",
-                 "health_result", "requested_services", "effective_services", "effective_service_scope")
+                 "health_result", "requested_services", "effective_services", "effective_service_scope", "log_cursor")
 STATUS_FIELDS = ("project_id", "health_status", "intentionally_stopped", "agent_last_seen_at",
                  "current_commit_hash", "last_deployment_id", "updated_at", "agent_version")
 
@@ -120,8 +120,10 @@ def parser():
     logs = subs.add_parser("logs", help="read deployment logs (not application runtime logs)")
     logs.add_argument("deployment", type=positive_int)
     log_mode = logs.add_mutually_exclusive_group()
-    log_mode.add_argument("--follow", action="store_true", help="best-effort incremental logs and wait for result")
+    log_mode.add_argument("--follow", action="store_true", help="follow incremental logs and wait for result")
     log_mode.add_argument("--download", action="store_true", help="write the currently stored full log snapshot to stdout")
+    logs.add_argument("--after-cursor", type=nonnegative_int, default=0,
+                      help="resume after an ingestion cursor (requires upgraded Core)")
     for cmd in (deploy, logs):
         cmd.add_argument("--timeout", type=positive_float, default=3600, help="local wait limit in seconds")
         cmd.add_argument("--poll-interval", type=positive_float, default=2, help="poll period in seconds")
@@ -204,6 +206,8 @@ def run(args):
             return 1 if detail["status"] in FAILURE else 0
         elif args.command == "logs":
             if args.download:
+                if args.after_cursor:
+                    raise CliError("--after-cursor applies to incremental logs, not --download.")
                 snapshot = client.request_text("GET", f"/deployments/{args.deployment}/logs/download")
                 if args.json:
                     result({"deployment_id": args.deployment, "log_snapshot": snapshot}, args)
@@ -220,17 +224,22 @@ def follow(client, deployment_id, args, *, follow, allow_multi=False):
     def log(row):
         stream = sys.stderr if args.json else sys.stdout
         prefix = f"[{clean(str(row.get('phase') or 'log'))}] "
+        if "cursor" in row:
+            prefix += f"[target={clean(str(row.get('deployment_target_id')))} seq={row['seq']} cursor={row['cursor']}] "
         print(prefix + clean(str(row.get("content", ""))), file=stream)
 
     def state(detail):
         print(f"Deployment #{deployment_id}: {clean(str(detail.get('status')))}", file=sys.stderr)
-        if len(detail.get("targets", [])) != 1:
-            print("Target count is not one: tracking status only; use logs --download for a log snapshot.", file=sys.stderr)
+        if not supports_feed(detail):
+            print("Legacy Core: incremental logs are best-effort; late/backfilled logs may be missing.", file=sys.stderr)
+            if len(detail.get("targets", [])) != 1:
+                print("Target count is not one: tracking status only; use logs --download for a log snapshot.", file=sys.stderr)
 
-    print("Incremental logs are best-effort; late/backfilled logs may be missing. "
+    print("Logs may still arrive after the task finishes. "
           f"Full stored snapshot: shipsmith logs {deployment_id} --download", file=sys.stderr)
     return track(client, deployment_id, follow=follow, timeout=args.timeout, interval=args.poll_interval,
-                 emit_log=log, emit_state=state, allow_multi=allow_multi)
+                 emit_log=log, emit_state=state, allow_multi=allow_multi,
+                 after_cursor=getattr(args, "after_cursor", 0))
 
 
 def main(argv=None):

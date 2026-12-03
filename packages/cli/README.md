@@ -37,6 +37,8 @@ shipsmith deploy 7 --commit d811401
 shipsmith deployments 7 --limit 20
 shipsmith show 123
 shipsmith logs 123 --follow
+# 新版 Core：从上次结果中的 log_cursor 继续读补传/修订事件
+shipsmith logs 123 --after-cursor 17
 # 将当前入库的全部日志快照写入文件（所有 target 均可）
 shipsmith logs 123 --download > deployment-123.log
 
@@ -74,7 +76,9 @@ JSON 模式 stdout 输出单个结果对象或列表，进度和增量日志写 
 - 权限正确但内容损坏的旧配置可用 `login --url URL` 替换；权限过宽或符号链接仍需先人工修正或用全局 `--config` 选择新路径。显式 URL 与环境 token 都已提供时，不依赖本地配置内容。
 - 管理员用户 token 与 Agent token 不同，不能互换。Core 目前没有 refresh/logout API：过期后重新 login；logout 只删除本地配置，不使已签发 token 失效。
 - 远程只允许 HTTPS，HTTP 只允许 loopback。验证 TLS，不跟随 HTTP 重定向，不读取服务端密钥，不输出完整项目配置或原始 HTTP 错误体。
-- 当前 Core 增量日志 seq 不是多 target 安全游标。首版 logs 增量读取要求恰好一个 target；其他任务可用 `--download`，deploy 则只轮询状态。**单 target follow 也只是 best-effort**：Agent 离线补发可能在终态之后送达较小 seq，需事后再 `--download` 获取当前完整快照。下载不包含 target 标识且只是请求时已入库的快照，不保证之后没有补发。
-- 首版不提供项目编辑、启停、回滚、多 profile、全局日志游标或长效 API token。不会为绕过认证而修改账号、伪造 JWT。
+- 新版 Core（detail 含 `log_cursor_version: 1`）使用按部署分配的入库事件游标，支持多 target、低 seq 补传和同日志修订。输出带 target/seq/cursor，JSON 结果含 `log_cursor`；用 `logs ID --after-cursor N` 续读。启用它需要 Core 完成 `0027` 迁移并升级，不能只更新 CLI。
+- 连接旧 Core 时保留 best-effort seq 行为：logs 增量读取要求恰好一个 target；其他任务可用 `--download`，deploy 则只轮询状态。旧 Core 不接受事件游标，`--after-cursor` 会明确报错。
+- **任务终态不保证日志已经传完**。新版游标解决已入库变更漏读，不改变 Agent 先报终态再补传的时序。follow 退出后可稍后从 cursor 续读，或 `--download` 获取当前入库快照；新版下载含 target/seq 标识。已经超过服务端保留期的数据不能凭游标恢复。
+- 首版不提供项目编辑、启停、回滚、多 profile 或长效 API token。不会为绕过认证而修改账号、伪造 JWT。
 
-架构详见仓库中的 `docs/cli-architecture.md`。
+架构详见 [CLI 架构](../../docs/cli-architecture.md)，Core 协议与升级顺序见 [部署日志游标](../../docs/deployment-log-cursor.md)。

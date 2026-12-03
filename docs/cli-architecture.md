@@ -1,4 +1,4 @@
-# ShipSmith 轻量 CLI 架构（首版）
+# ShipSmith 轻量 CLI 架构
 
 ## 目标与边界
 
@@ -13,7 +13,7 @@
 - `main.py`：标准库 argparse，参数校验、确认、输出、退出码。
 - `config.py`：URL 校验、环境变量解析、原子配置写入和凭据权限。
 - `client.py`：唯一 HTTP 边界，httpx 同步客户端、Bearer 认证、超时与错误归一化。
-- `tracking.py`：按 `after_seq` 分页拉日志，轮询部署状态，终态后补拉日志。
+- `tracking.py`：根据 Core 能力选择事件游标或旧版 seq 分页，轮询部署状态，终态后补拉日志。
 - `tests/`：使用 httpx MockTransport 与临时目录，不连接真实服务。
 
 运行依赖只使用 `httpx>=0.27,<1`；不用 Typer/Rich，不增加常驻进程。
@@ -29,6 +29,7 @@ shipsmith deploy 7 --commit d811401 --yes --no-wait
 shipsmith deployments 7 --limit 20
 shipsmith show 123
 shipsmith logs 123 --follow
+shipsmith logs 123 --after-cursor 17          # 新版 Core，继续读入库变更
 shipsmith logs 123 --download > deployment-123.log
 shipsmith --json show 123
 shipsmith logout
@@ -49,9 +50,11 @@ shipsmith logout
 
 ## 跟踪与退出码
 
-单 target 日志使用 `GET /deployments/{id}/logs?after_seq=N&limit=1000`，首批省略 after_seq（包含 seq=0），分页拉到不足一页再检查状态。现有 API 的 seq 按 target 独立编号，多 target 下不是安全全局游标：首版 deploy 等待 target 数不为 1 的任务时只轮询状态并提示不跟随日志，logs 增量读取明确拒绝，所有 target 的当前完整快照均可用 `logs --download` 调用 `/logs/download` 获取。下载不带 target 标识，仅保证请求时已入库的快照。后续后端提供全局游标再支持无损多 target follow。
+新版 Core 在 detail 返回 `log_cursor_version: 1`。CLI 使用 `GET /deployments/{id}/logs/feed?after_cursor=N&limit=1000`，根据 `has_more` 拉完当前分页后检查状态，支持多 target、晚到低 seq 和同日志内容修订。JSON 结果中的 `log_cursor` 可用于 `logs --after-cursor N` 继续读取；事件日志显示 target、seq、cursor。Core 为每个部署分配事务串行的持久游标，详见 [日志游标协议与迁移](deployment-log-cursor.md)。
 
-成功态 `success`、`rolled_back`；失败态 `failed`、`rollback_failed`、`cancelled`，`blocked` 也作为不可继续的非成功状态处理。未知状态立即报错，不能误报成功。终态后二次补拉当前可见日志。即使单 target，follow 也只能 best-effort：Agent 会补发低 seq 日志，且可能先发送终态再补日志。CLI 明确告知此限制，之后用 `logs --download` 读取当前完整入库快照；不能把 follow 的结束当成日志完整性保证。
+旧 Core 回退到 `GET /deployments/{id}/logs?after_seq=N&limit=1000`：首批省略 after_seq（包含 seq=0），此时增量日志仍是 best-effort。target 数不为 1 时 deploy 只轮询状态，logs 增量读取拒绝。旧 Core 不支持 `--after-cursor`，不能把新版游标当作 seq。所有版本均可用 `logs --download` 获取当前入库快照；新版下载包含 target/seq 标识。
+
+成功态 `success`、`rolled_back`；失败态 `failed`、`rollback_failed`、`cancelled`，`blocked` 也作为不可继续的非成功状态处理。未知状态立即报错，不能误报成功。终态后二次补拉当前可见日志。无论哪个协议，Agent 都可能先发送终态再补日志，所以 follow 结束不等于未来再无日志。新版可从上次 cursor 续读，或用 `logs --download` 读取当前入库快照；过保留期被清理的数据不承诺恢复。
 
 - 0：查询成功、任务排队成功（no-wait）或部署成功。
 - 1：API/网络/配置错误或部署失败。
@@ -65,4 +68,4 @@ shipsmith logout
 
 ## 验收
 
-覆盖 URL 和凭据隔离、文件权限、错误与 401、无重定向、POST 不重试、commit 必填、交互保护、正确请求体、日志去重分页、终态补拉、失败退出、超时和 JSON 输出。使用本地模拟 HTTP 和包安装 smoke test 验证端到端，不对现有项目发 POST。架构不要求修改 Core API 或重新部署控制面。
+覆盖 URL 和凭据隔离、文件权限、错误与 401、无重定向、POST 不重试、commit 必填、交互保护、正确请求体、事件游标分页、旧版回退、终态补拉、失败退出、超时和 JSON 输出。使用本地模拟 HTTP 和包安装 smoke test 验证端到端，不对现有项目发 POST。CLI 本身仍独立安装；启用新版可靠游标需要先完成 Core 的 `0027` 数据库迁移和版本升级，不是仅更新 CLI 就能修复旧接口。

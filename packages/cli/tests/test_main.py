@@ -249,7 +249,7 @@ def test_logs_passes_explicit_follow_policy(harness, monkeypatch, capsys, follow
     assert kwargs["allow_multi"] is False
     assert kwargs["timeout"] == 15 and kwargs["interval"] == 0.25
     output = capsys.readouterr()
-    assert "best-effort" in output.err
+    assert "Logs may still arrive after the task finishes" in output.err
     assert json.loads(output.out) == {"id": 123, "status": "success"}
 
 

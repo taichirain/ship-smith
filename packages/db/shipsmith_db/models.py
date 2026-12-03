@@ -4,6 +4,7 @@ from typing import Optional
 from sqlalchemy import (
     Column,
     Integer,
+    BigInteger,
     String,
     Text,
     Boolean,
@@ -110,6 +111,7 @@ class Deployment(Base):
     health_result = Column(JSON)
     target_deployment_id = Column(Integer, ForeignKey("deployments.id", ondelete="SET NULL"))
     log_excerpt = Column(Text)
+    log_cursor = Column(BigInteger, nullable=False, default=0, server_default="0")
     error_code = Column(String(64))
     failure_phase = Column(String(32))
     webhook_delivery_id = Column(String(128), index=True)
@@ -123,6 +125,7 @@ class Deployment(Base):
     project = relationship("Project", back_populates="deployments")
     targets = relationship("DeploymentTarget", back_populates="deployment", cascade="all, delete-orphan")
     logs = relationship("DeploymentLog", back_populates="deployment", cascade="all, delete-orphan")
+    log_events = relationship("DeploymentLogEvent", cascade="all, delete-orphan")
 
 
 class DeploymentLog(Base):
@@ -142,6 +145,28 @@ class DeploymentLog(Base):
     __table_args__ = (
         UniqueConstraint("deployment_target_id", "seq", name="uq_deployment_logs_target_seq"),
     )
+
+
+class DeploymentLogEvent(Base):
+    """Append-only snapshots; cursor is allocated under the parent deployment lock.
+
+    created_at preserves the original log timestamp, including on edits. Cursor,
+    not timestamp/seq/log_id, represents the order in which changes were made.
+    Log and target IDs are deliberately not FKs: deletion must not mutate an
+    already published snapshot. Retention can remove events; the parent's
+    durable log_cursor ensures that cursors are never reused afterwards.
+    """
+
+    __tablename__ = "deployment_log_events"
+
+    deployment_id = Column(Integer, ForeignKey("deployments.id", ondelete="CASCADE"), primary_key=True)
+    cursor = Column(BigInteger, primary_key=True, autoincrement=False)
+    log_id = Column(Integer, nullable=False)
+    deployment_target_id = Column(Integer, nullable=True)
+    seq = Column(Integer, nullable=False)
+    phase = Column(String(32))
+    content = Column(Text, nullable=False)
+    created_at = Column(DateTime, nullable=False)
 
 
 class FeatureFlag(Base):

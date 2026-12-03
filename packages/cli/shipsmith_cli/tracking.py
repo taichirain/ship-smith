@@ -41,6 +41,10 @@ def terminal(deployment: dict) -> bool:
     return state not in ACTIVE
 
 
+def supports_feed(detail: dict) -> bool:
+    return type(detail.get("log_cursor_version")) is int and detail["log_cursor_version"] == 1
+
+
 def drain_logs(client, deployment_id: int, cursor: int, emit: Callable[[dict], None],
                deadline: float | None = None) -> int:
     """Single-target seq cursor. Multi-target must be rejected by caller."""
@@ -69,26 +73,56 @@ def drain_logs(client, deployment_id: int, cursor: int, emit: Callable[[dict], N
             raise CliError("Log cursor did not advance; use the Web Panel to inspect logs.")
 
 
+def drain_feed(client, deployment_id: int, cursor: int, emit: Callable[[dict], None],
+               deadline: float) -> int:
+    """Consume immutable, per-deployment ingestion events, never Agent seq."""
+    while True:
+        page = read(client, f"/deployments/{deployment_id}/logs/feed", deployment_id, deadline,
+                    params={"after_cursor": cursor, "limit": 1000})
+        if not isinstance(page, dict) or not isinstance(page.get("items"), list):
+            raise CliError("Invalid log feed response from Core.")
+        next_cursor = page.get("next_cursor")
+        more = page.get("has_more")
+        if type(next_cursor) is not int or type(more) is not bool:
+            raise CliError("Invalid log feed cursor from Core.")
+        previous = cursor
+        for row in page["items"]:
+            if (not isinstance(row, dict) or type(row.get("cursor")) is not int
+                    or row["cursor"] <= cursor or type(row.get("seq")) is not int):
+                raise CliError("Invalid or non-advancing log feed entry from Core.")
+            cursor = row["cursor"]
+        if next_cursor != cursor or (more and cursor <= previous):
+            raise CliError("Invalid or non-advancing log feed cursor from Core.")
+        for row in page["items"]:
+            emit(row)
+        if not more:
+            return cursor
+
+
 def track(client, deployment_id: int, *, follow: bool, timeout: float, interval: float,
           emit_log: Callable[[dict], None], emit_state: Callable[[dict], None],
-          logs: bool = True, allow_multi: bool = False) -> dict:
+          logs: bool = True, allow_multi: bool = False, after_cursor: int = 0) -> dict:
     deadline = time.monotonic() + timeout
     detail = read(client, f"/deployments/{deployment_id}/detail", deployment_id, deadline)
     terminal(detail)
     if not isinstance(detail.get("targets"), list):
         raise CliError("Invalid deployment targets response from Core.")
-    if len(detail.get("targets", [])) != 1 and logs:
+    event_feed = supports_feed(detail)
+    if after_cursor and not event_feed:
+        raise CliError("This Core has no ingestion cursor support; upgrade Core before using --after-cursor.")
+    if len(detail.get("targets", [])) != 1 and logs and not event_feed:
         if not allow_multi:
             raise CliError("Log cursors require exactly one target; use logs --download for a complete snapshot.")
         logs = False
-    cursor = -1
+    cursor = after_cursor if event_feed else -1
+    drain = drain_feed if event_feed else drain_logs
     last_state = None
     while True:
         if time.monotonic() >= deadline:
             raise WaitTimeout(f"Wait timed out; deployment #{deployment_id} continues on the server.")
         done = terminal(detail)
         if logs:
-            cursor = drain_logs(client, deployment_id, cursor, emit_log, deadline)
+            cursor = drain(client, deployment_id, cursor, emit_log, deadline)
         state = detail.get("status")
         if state != last_state:
             emit_state(detail)
@@ -96,10 +130,10 @@ def track(client, deployment_id: int, *, follow: bool, timeout: float, interval:
         if done:
             # Read again after observing final state, for logs delivered with the result.
             if logs:
-                drain_logs(client, deployment_id, cursor, emit_log, deadline)
-            return detail
+                cursor = drain(client, deployment_id, cursor, emit_log, deadline)
+            return dict(detail, log_cursor=cursor) if event_feed else detail
         if not follow:
-            return detail
+            return dict(detail, log_cursor=cursor) if event_feed else detail
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise WaitTimeout(f"Wait timed out; deployment #{deployment_id} continues on the server.")
