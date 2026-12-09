@@ -160,7 +160,7 @@ class HealthChecker:
                 seen.add(service)
                 ports = row.get("Ports") or ""
                 containers.append({
-                    "service": row.get("Name") or row.get("Names") or row.get("Service"),
+                    "service": service,
                     "status": row.get("State") or "unknown",
                     "image": row.get("Image"),
                     "ports": [port.strip() for port in ports.split(",") if port.strip()],

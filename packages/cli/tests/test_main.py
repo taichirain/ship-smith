@@ -127,6 +127,38 @@ def test_submission_error_is_not_retried(harness, capsys):
     assert "inspect history" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("services", ["api", "api, web"])
+def test_partial_deploy_sends_services_without_editing_project(harness, capsys, services):
+    client, _, _ = harness
+    client.request.side_effect = [
+        {"id": 7, "service_scope": "app", "app_services": ["api", "web"]},
+        {"id": 123, "status": "queued"},
+    ]
+    assert cli.main(["deploy", "7", "--commit", COMMIT, "--services", services,
+                     "--yes", "--no-wait"]) == 0
+    assert client.request.call_args_list == [
+        call("GET", "/projects/7"),
+        call("POST", "/projects/7/deploy", json={"commit_hash": COMMIT,
+             "trigger_source": "cli", "deploy_mode": "all-at-once",
+             "services": [s.strip() for s in services.split(",")]}),
+    ]
+    assert "migrations are skipped" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("services", ["", "api,", "api,api", "--api", "api web", "api;web"])
+def test_invalid_services_never_submit(harness, services):
+    assert exit_code(["deploy", "7", "--commit", COMMIT, f"--services={services}", "--yes"]) == 2
+    harness[0].request.assert_not_called()
+
+
+def test_services_outside_app_scope_never_submit(harness, capsys):
+    client, _, _ = harness
+    client.request.return_value = {"id": 7, "service_scope": "app", "app_services": ["api"]}
+    assert cli.main(["deploy", "7", "--commit", COMMIT, "--services", "db", "--yes"]) == 1
+    client.request.assert_called_once_with("GET", "/projects/7")
+    assert "subset" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("state,expected", [
     ("success", 0), ("rolled_back", 0), ("failed", 1),
     ("rollback_failed", 1), ("cancelled", 1), ("blocked", 1),

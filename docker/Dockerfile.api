@@ -21,6 +21,7 @@ RUN chmod +x /entrypoint.sh
 
 COPY packages /app/packages
 COPY apps/api /app/apps/api
+COPY apps/web/public/downloads/shipsmith_agent-*.whl /app/agent-release/
 
 # Persistent pip cache across builds (BuildKit); dependencies are only
 # downloaded again when the requirement set actually changes.

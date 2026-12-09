@@ -977,11 +977,12 @@ export const api = {
     );
   },
 
-  async deployProject(projectId: number, commitHash?: string, deployMode?: 'all-at-once' | 'rolling'): Promise<Deployment> {
+  async deployProject(projectId: number, commitHash?: string, deployMode?: 'all-at-once' | 'rolling', services?: string[]): Promise<Deployment> {
     return request<Deployment>('POST', `/v1/projects/${projectId}/deploy`, {
       commit_hash: commitHash || null,
       trigger_source: 'manual',
       deploy_mode: deployMode || 'all-at-once',
+      ...(services ? { services } : {}),
     });
   },
 
@@ -1001,6 +1002,18 @@ export const api = {
       `/v1/projects/${projectId}/stop`,
       services && services.length > 0 ? { services } : undefined
     );
+  },
+
+  async getAgentUpgrade(projectId: number): Promise<{
+    available: boolean; supported: boolean; current_version?: string;
+    active_task_id?: number | null;
+    release?: { version: string }; message?: string;
+  }> {
+    return request('GET', `/v1/projects/${projectId}/agent-upgrade`);
+  },
+
+  async upgradeAgent(projectId: number): Promise<{ deployment_id: number; version: string }> {
+    return request('POST', `/v1/projects/${projectId}/agent-upgrade`, {});
   },
 
   async startProject(projectId: number, services?: string[]): Promise<Deployment> {

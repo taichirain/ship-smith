@@ -91,6 +91,15 @@ def commit_sha(value):
     return value.lower()
 
 
+def service_list(value):
+    services = [s.strip() for s in value.split(",")]
+    if any(not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", s) for s in services):
+        raise argparse.ArgumentTypeError("services must be comma-separated Compose service names")
+    if len(services) != len(set(services)):
+        raise argparse.ArgumentTypeError("services must be unique")
+    return services
+
+
 def parser():
     p = argparse.ArgumentParser(prog="shipsmith", description="ShipSmith's lightweight deployment client")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -109,6 +118,8 @@ def parser():
     deploy = subs.add_parser("deploy", help="deploy an explicitly selected Git commit")
     deploy.add_argument("project", type=positive_int)
     deploy.add_argument("--commit", required=True, type=commit_sha)
+    deploy.add_argument("--services", type=service_list, metavar="api,web",
+                        help="deploy only these services for this run; skips migrations and leaves project configuration unchanged")
     deploy.add_argument("--yes", action="store_true", help="skip target confirmation (required in CI)")
     deploy.add_argument("--no-wait", action="store_true", help="return after enqueue, not after success")
     history = subs.add_parser("deployments", help="list project deployment history")
@@ -184,6 +195,11 @@ def run(args):
         elif args.command == "deploy":
             project = client.request("GET", f"/projects/{args.project}")
             summary = pick(project, ("id", "name", "environment", "service_scope", "app_services"))
+            if args.services:
+                if project.get("service_scope") == "app" and not set(args.services) <= set(project.get("app_services") or []):
+                    raise CliError("Requested services must be a subset of this project's app_services.")
+                summary["requested_services"] = args.services
+                print("Partial deployment: migrations are skipped; project configuration is unchanged.", file=sys.stderr)
             print(f"Core: {url}\nTarget: {json.dumps(summary, ensure_ascii=False)}\nCommit: {args.commit}", file=sys.stderr)
             if not args.yes:
                 if not sys.stdin.isatty():
@@ -191,8 +207,10 @@ def run(args):
                 print("Deploy this commit? [y/N] ", end="", file=sys.stderr, flush=True)
                 if input().strip().lower() not in {"y", "yes"}:
                     raise CliError("Deployment aborted; no task was submitted.")
-            queued = client.request("POST", f"/projects/{args.project}/deploy",
-                                    json={"commit_hash": args.commit, "trigger_source": "cli", "deploy_mode": "all-at-once"})
+            payload = {"commit_hash": args.commit, "trigger_source": "cli", "deploy_mode": "all-at-once"}
+            if args.services:
+                payload["services"] = args.services
+            queued = client.request("POST", f"/projects/{args.project}/deploy", json=payload)
             deployment_id = queued.get("id") if isinstance(queued, dict) else None
             if type(deployment_id) is not int or deployment_id <= 0:
                 raise CliError("Submission response has no deployment ID; check deployment history before retrying.")

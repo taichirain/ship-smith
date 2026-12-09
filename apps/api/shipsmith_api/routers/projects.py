@@ -96,9 +96,9 @@ def _is_version_outdated(agent_version: Optional[str], api_version: str) -> bool
     api_parts = _parse_version(api_version)
     if agent_parts != api_parts:
         return agent_parts < api_parts
-    # Same semver: builds are stamped with the release sha (0.1.0+<sha>), so
-    # any difference means the agent was installed from an older build.
-    return agent_version != api_version
+    # Git/build identifiers have no chronological ordering. A different local
+    # build is not evidence that an Agent is older or missing security fixes.
+    return False
 
 
 def _rollback_service_snapshot(project, target_deployment):
@@ -1652,6 +1652,63 @@ async def trigger_precheck(
         "status": "queued",
         "message": "Precheck task queued. Poll for status or check latest precheck result.",
     }
+
+
+@router.get("/{project_id}/agent-upgrade")
+async def agent_upgrade_info(project_id: int, db: Session = Depends(get_db),
+                             current_user: dict = Depends(get_current_user)):
+    from ..agent_release import agent_release
+    from shipsmith_db import Deployment
+    project = _get_project_or_404(db, project_id)
+    snapshot = project.status.snapshot if project.status and isinstance(project.status.snapshot, dict) else {}
+    capable = snapshot.get('runtime', {}).get('agent_self_upgrade') == 1
+    active = db.query(Deployment).filter(Deployment.project_id == project_id,
+        Deployment.kind == 'agent_upgrade', Deployment.status.in_(['queued', 'running'])).first()
+    try:
+        _, release = agent_release()
+    except ValueError:
+        return {'available': False, 'supported': capable, 'message': '当前 Core 未提供 Agent 安装包。'}
+    return {'available': True, 'supported': capable, 'release': release,
+            'active_task_id': active.id if active else None,
+            'current_version': snapshot.get('agent_version'),
+            'message': '' if capable else '此 Agent 尚不支持一键升级，需要先安装支持自升级的版本。'}
+
+
+@router.post("/{project_id}/agent-upgrade", status_code=status.HTTP_202_ACCEPTED)
+async def queue_agent_upgrade(project_id: int, db: Session = Depends(get_db),
+                              current_user: dict = Depends(get_current_user)):
+    from ..agent_release import agent_release
+    _, _, Deployment, _, ProjectTarget, DeploymentTarget, _ = _import_db_models()
+    # Serialize concurrent upgrade requests for the same project.
+    _get_project_or_404(db, project_id)
+    from shipsmith_db import Project
+    project = db.query(Project).filter(Project.id == project_id).with_for_update().first()
+    targets = db.query(ProjectTarget).filter(ProjectTarget.project_id == project_id,
+                                             ProjectTarget.enabled == True).all()
+    if len(targets) != 1 or targets[0].agent_id != project.agent_id:
+        raise HTTPException(409, '一键升级目前仅支持单 Agent 项目。')
+    snapshot = project.status.snapshot if project.status and isinstance(project.status.snapshot, dict) else {}
+    if snapshot.get('runtime', {}).get('agent_self_upgrade') != 1:
+        raise HTTPException(409, 'Agent 尚不支持一键升级，请先安装支持自升级的版本。')
+    if not project.status or not project.status.agent_last_seen_at or (
+        datetime.utcnow() - project.status.agent_last_seen_at).total_seconds() > 120:
+        raise HTTPException(409, 'Agent 离线或心跳过期，暂时无法升级。')
+    if db.query(Deployment).filter(Deployment.project_id == project_id,
+                                   Deployment.status.in_(['queued', 'running'])).first():
+        raise HTTPException(409, '项目有正在执行的任务，请完成后再升级 Agent。')
+    try:
+        _, release = agent_release()
+    except ValueError as exc:
+        raise HTTPException(503, str(exc))
+    task = Deployment(project_id=project_id, kind='agent_upgrade', status='queued',
+                      trigger_source='manual', triggered_by=current_user.get('username'),
+                      queued_at=datetime.utcnow(), health_result={'agent_release': release})
+    db.add(task)
+    db.flush()
+    db.add(DeploymentTarget(deployment_id=task.id, project_target_id=targets[0].id,
+                            agent_id=targets[0].agent_id, status='queued'))
+    db.commit()
+    return {'deployment_id': task.id, 'version': release['version'], 'status': 'queued'}
 
 
 @router.get("/{project_id}/prechecks")

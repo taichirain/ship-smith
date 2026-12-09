@@ -5,8 +5,8 @@ from shipsmith_api import __version__ as API_VERSION
 from shipsmith_api.routers.projects import _agent_wheel_url, _is_version_outdated
 
 
-def test_same_semver_different_sha_is_outdated():
-    assert _is_version_outdated("0.1.0+aaa1111", "0.1.0+bbb2222") is True
+def test_same_semver_different_sha_has_no_known_order():
+    assert _is_version_outdated("0.1.0+aaa1111", "0.1.0+bbb2222") is False
 
 
 def test_same_build_is_not_outdated():

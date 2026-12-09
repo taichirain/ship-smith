@@ -176,6 +176,10 @@ Agent 在 Core 不可达时会把部署结果和日志写入 `~/.local/state/shi
 
 ## 按项目停止/启动服务
 
+项目详情的 Agent Version 区域提供 **一键升级 Agent**。Core 随镜像提供固定的 Agent wheel；升级任务校验 SHA-256、在可写的 Python 虚拟环境中离线安装，并在 Agent 重启后确认版本。升级记录使用独立的 `agent_upgrade` 任务，不改变应用当前提交，也不重启应用容器。失败原因显示在升级区域，任务期间禁止同项目重复排队。
+
+首次需要安装支持自升级的 Agent；旧 Agent、离线 Agent、没有安装包的 Core，以及多 Agent 目标项目暂不支持该入口。多个实例共享同一虚拟环境时会串行安装，其他实例需分别升级以重新加载版本。构建 Core 镜像前需生成 Agent wheel（`scripts/build_shipsmith_image.sh api` 会自动生成）。不同 Git 构建标识没有先后顺序，不再仅因构建标识不同就提示版本落后。
+
 项目详情页提供 **Stop / Start** 按钮：
 
 - **Stop** 对明确配置的服务执行 `docker compose stop`，只停容器，**不删除容器和卷**。

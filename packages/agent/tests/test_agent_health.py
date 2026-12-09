@@ -140,7 +140,7 @@ def test_container_statuses_are_scoped_to_compose_project(tmp_path, monkeypatch)
     result = HealthChecker().get_container_statuses(str(tmp_path), "deploy/compose.yml", ["scheduler"])
 
     assert result == [{
-        "service": "training-stage-web-1",
+        "service": "web",
         "status": "running",
         "image": "training:stage",
         "ports": ["127.0.0.1:18191->80/tcp"],
@@ -195,7 +195,7 @@ def test_container_statuses_accept_newline_delimited_compose_json(tmp_path, monk
 
     result = HealthChecker().get_container_statuses(str(tmp_path), "compose.yml")
 
-    assert [item["service"] for item in result] == ["api-1", "web-1"]
+    assert [item["service"] for item in result] == ["api", "web"]
 
 
 def test_deployment_health_waits_for_service_start(monkeypatch):
@@ -351,5 +351,5 @@ def test_only_enabled_services_are_required_and_missing_services_detected(tmp_pa
         returncode=0, stderr="", stdout="api\nweb\nworker-light\n" if command[-2:] == ["config", "--services"] else json.dumps(rows),
     ))
     containers = HealthChecker().get_container_statuses(str(tmp_path), "compose.yml", ["light-workers"])
-    assert {c["service"] for c in containers} == {"api-1", "web", "worker-light"}
+    assert {c["service"] for c in containers} == {"api", "web", "worker-light"}
     assert derive_container_health(containers) == "unhealthy"

@@ -14,6 +14,7 @@ from .deployer import Deployer, DeployError
 from .outbox import Outbox
 from .health_check import HealthChecker, derive_container_health
 from .self_check import run_precheck
+from . import self_upgrade
 from . import __version__ as AGENT_VERSION
 
 
@@ -240,6 +241,7 @@ class Agent:
             "containers": containers,
             "app_health": app_health,
         }
+        payload['runtime']['agent_self_upgrade'] = 1 if self_upgrade.supported() else 0
 
         self.client.send_heartbeat(payload)
 
@@ -524,6 +526,21 @@ class Agent:
         self._task_lock.acquire()
 
         try:
+            if kind == 'agent_upgrade':
+                if not self.client.start_task(task_id):
+                    return
+                try:
+                    self_upgrade.install_release(self.client, task.get('agent_release') or {}, task_id,
+                                                 self_upgrade.pending_path(self.settings.workdir))
+                    # The replacement process confirms success only after it
+                    # starts and sends its version heartbeat.
+                    os.execv(sys.executable, [sys.executable, '-m', 'shipsmith_agent.main'])
+                except Exception:
+                    logger.exception('Agent upgrade failed')
+                    self._finish_task(task_id, status='failed', failure_phase='agent_upgrade',
+                                      error_code='agent_upgrade_failed',
+                                      error_message='Agent upgrade failed; inspect Agent journal for details')
+                return
             if kind == "precheck":
                 self._execute_precheck(task_id, project_id)
                 return
@@ -747,8 +764,11 @@ class Agent:
         self._flush_outbox()
         self._collect_and_send_heartbeat()
 
+        upgrade_pending = self_upgrade.pending_path(self.settings.workdir)
+
         while self._running:
             try:
+                self_upgrade.complete_upgrade(self.client, upgrade_pending)
                 if not self._task_lock.locked():
                     task = self.client.poll_task()
                     if task:

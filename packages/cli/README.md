@@ -32,6 +32,9 @@ shipsmith status 7
 
 # 替换为你实际要发布的 commit。不会自动 commit/push 或读取当前目录。
 shipsmith deploy 7 --commit d811401
+# 仅本次部署 API，不修改项目配置；部分部署跳过数据库迁移
+shipsmith deploy 7 --commit d811401 --services api
+shipsmith deploy 7 --commit d811401 --services api,web
 # 默认显示目标并确认，提交后跟踪日志和结果；不覆盖服务器上的项目配置。
 
 shipsmith deployments 7 --limit 20

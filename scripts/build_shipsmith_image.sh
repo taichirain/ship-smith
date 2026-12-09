@@ -18,6 +18,8 @@
 #     proxy:               official sources through BUILD_PROXY
 #   BUILD_PROXY=...        proxy URL for the "proxy" preset / fallback
 #                          (empty string disables the proxy fallback)
+#   WEB_API_URL=...        Core URL reachable from the web container at runtime
+#                          (Next.js rewrites capture it during build)
 
 set -euo pipefail
 
@@ -124,6 +126,7 @@ build() {
     --build-arg "PIP_INDEX_URL=${PIP_INDEX}"
     --build-arg "NPM_REGISTRY=${NPM_REG}"
     --build-arg "APT_MIRROR=${APT_MIRR}"
+    --build-arg "API_URL=${WEB_API_URL:-http://api:8000}"
   )
   if [ "${USE_PROXY}" = "1" ]; then
     args+=(
@@ -137,7 +140,10 @@ build() {
 }
 
 case "${TARGET}" in
-  api) build docker/Dockerfile.api shipsmith-stage-api ;;
+  api)
+    build_agent_wheel
+    build docker/Dockerfile.api shipsmith-stage-api
+    ;;
   agent)
     build docker/Dockerfile.agent shipsmith-stage-agent
     docker tag "shipsmith-stage-agent:${TAG}" shipsmith-stage-agent:latest
@@ -147,6 +153,7 @@ case "${TARGET}" in
     build docker/Dockerfile.web shipsmith-stage-web
     ;;
   all)
+    build_agent_wheel
     build docker/Dockerfile.api shipsmith-stage-api
     build docker/Dockerfile.agent shipsmith-stage-agent
     docker tag "shipsmith-stage-agent:${TAG}" shipsmith-stage-agent:latest

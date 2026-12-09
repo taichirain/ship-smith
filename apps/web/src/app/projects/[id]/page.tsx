@@ -57,7 +57,9 @@ import {
   Rocket,
 } from 'lucide-react';
 import AppLayout from '@/components/AppLayout';
+import AgentUpgradePanel from "@/components/AgentUpgradePanel";
 import StatusBadge from '@/components/StatusBadge';
+import { resolveServiceName, serviceOperationError } from '@/lib/service-operations';
 import HealthTrendChart from '@/components/HealthTrendChart';
 import AgentPrecheckPanel from '@/components/AgentPrecheckPanel';
 import ProjectDiagnosis from '@/components/ProjectDiagnosis';
@@ -624,9 +626,23 @@ export default function ProjectDetailPage() {
   const [showOnboardingModal, setShowOnboardingModal] = useState(false);
   const [deployMode, setDeployMode] = useState<'all-at-once' | 'rolling'>('all-at-once');
   const [showDeployModal, setShowDeployModal] = useState(false);
+  const [deployScope, setDeployScope] = useState<'configured' | 'partial'>('configured');
+  const [deployServicesText, setDeployServicesText] = useState('');
+  const deployServices = deployServicesText.split(',').map((s) => s.trim());
+  const deployServicesValid = deployServices.every((s) =>
+    /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(s) &&
+    (project?.service_scope !== 'app' || project.app_services.includes(s))
+  ) && new Set(deployServices).size === deployServices.length;
   const [showStopModal, setShowStopModal] = useState(false);
   const [stopMode, setStopMode] = useState<'all' | 'partial'>('all');
   const [stopServices, setStopServices] = useState<string[]>([]);
+  const [stopError, setStopError] = useState<string | null>(null);
+  const stopContainers = (projectStatus?.containers || []).map((container) => ({
+    ...container,
+    service: resolveServiceName(container.service, project?.app_services || []),
+  }));
+  const canStopService = (service: string) => project?.service_scope === 'all' ||
+    (project?.app_services || []).includes(service);
 
   const handleCopyWithFeedback = async (text: string, itemKey: string) => {
     try {
@@ -854,6 +870,7 @@ export default function ProjectDetailPage() {
     if (!project) return;
     setStopMode('all');
     setStopServices([]);
+    setStopError(null);
     setShowStopModal(true);
   }
 
@@ -861,16 +878,21 @@ export default function ProjectDetailPage() {
     if (!project) return;
     const services = stopMode === 'partial' ? stopServices : undefined;
     if (stopMode === 'partial' && (!services || services.length === 0)) {
-      setError('请至少选择一个要停止的服务');
+      setStopError('请至少选择一个要停止的服务');
+      return;
+    }
+    if (services?.some((service) => !canStopService(service))) {
+      setStopError('所选服务不在项目允许操作的应用服务列表中，请重新选择。');
       return;
     }
     try {
       setDeploying(true);
+      setStopError(null);
       await api.stopProject(projectId, services);
       setShowStopModal(false);
       await loadData();
     } catch (err: any) {
-      setError(err.message || 'Failed to stop project');
+      setStopError(serviceOperationError(err.message));
     } finally {
       setDeploying(false);
     }
@@ -879,7 +901,7 @@ export default function ProjectDetailPage() {
   async function handleStartService(service: string) {
     try {
       setDeploying(true);
-      await api.startProject(projectId, [service]);
+      await api.startProject(projectId, [resolveServiceName(service, project?.app_services || [])]);
       await loadData();
     } catch (err: any) {
       setError(err.message || 'Failed to start service');
@@ -902,10 +924,12 @@ export default function ProjectDetailPage() {
   }
 
   async function handleDeploy(mode?: 'all-at-once' | 'rolling') {
+    if (deployScope === 'partial' && !deployServicesValid) return;
     try {
       setDeploying(true);
       const deployModeToUse = mode || deployMode;
-      await api.deployProject(projectId, undefined, deployModeToUse);
+      await api.deployProject(projectId, undefined, deployModeToUse,
+        deployScope === 'partial' ? deployServices : undefined);
       setShowDeployModal(false);
       loadData();
     } catch (err: any) {
@@ -1315,7 +1339,11 @@ export default function ProjectDetailPage() {
                 </button>
               )}
               <button
-                onClick={() => setShowDeployModal(true)}
+                onClick={() => {
+                  setDeployScope('configured');
+                  setDeployServicesText('');
+                  setShowDeployModal(true);
+                }}
                 disabled={deploying}
                 className="btn btn-primary"
               >
@@ -1455,41 +1483,18 @@ export default function ProjectDetailPage() {
                               版本落后
                             </span>
                             <div className="text-xs text-gray-500">
-                              建议升级到最新版本以获得新功能和安全修复
+                              Agent 基础版本低于 Core，可检查可用发行包
                             </div>
                           </div>
                         ) : (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-green-100 text-green-800">
                             <CheckCircle2 className="w-3 h-3" />
-                            最新版本
+                            未检测到版本落后
                           </span>
                         )}
                       </div>
 
-                      {projectStatus.agent_version_outdated && (
-                        <div className="mt-3 p-3 bg-orange-50 border border-orange-200 rounded-md">
-                          <div className="flex items-start gap-2">
-                            <AlertCircle className="w-4 h-4 text-orange-600 flex-shrink-0 mt-0.5" />
-                            <div className="flex-1">
-                              <p className="text-sm font-medium text-orange-800 mb-1">
-                                需要升级 Agent
-                              </p>
-                              <p className="text-xs text-orange-700 mb-2">
-                                您的 Agent 版本 v{projectStatus.agent_version} 可能缺少重要的安全更新和功能改进。
-                              </p>
-                              <div className="text-xs text-orange-600">
-                                <p className="font-medium mb-1">升级步骤：</p>
-                                <ol className="list-decimal list-inside space-y-0.5">
-                                  <li>SSH 登录到部署服务器</li>
-                                  <li>停止 Agent 服务：<code className="bg-orange-100 px-1 rounded">systemctl --user stop shipsmith-agent@&lt;实例名&gt;</code></li>
-                                  <li>更新 pip 包：<code className="bg-orange-100 px-1 rounded">pip install --upgrade shipsmith-agent</code></li>
-                                  <li>重新启动服务：<code className="bg-orange-100 px-1 rounded">systemctl --user start shipsmith-agent@&lt;实例名&gt;</code></li>
-                                </ol>
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                      )}
+                      <AgentUpgradePanel projectId={projectId} />
                     </div>
                   )}
 
@@ -4165,9 +4170,14 @@ export SHIPSMITH_FLAGS_INTERVAL=30`}
               </div>
 
               <div className="p-6 space-y-3">
+                {stopError && (
+                  <div role="alert" className="p-3 rounded-lg bg-red-50 text-sm text-red-700">
+                    {stopError}
+                  </div>
+                )}
                 <button
                   type="button"
-                  onClick={() => setStopMode('all')}
+                  onClick={() => { setStopMode('all'); setStopError(null); }}
                   className={`w-full p-4 rounded-lg border text-left transition-colors ${
                     stopMode === 'all'
                       ? 'border-primary-500 bg-primary-50'
@@ -4186,7 +4196,7 @@ export SHIPSMITH_FLAGS_INTERVAL=30`}
 
                 <button
                   type="button"
-                  onClick={() => setStopMode('partial')}
+                  onClick={() => { setStopMode('partial'); setStopError(null); }}
                   className={`w-full p-4 rounded-lg border text-left transition-colors ${
                     stopMode === 'partial'
                       ? 'border-primary-500 bg-primary-50'
@@ -4201,14 +4211,14 @@ export SHIPSMITH_FLAGS_INTERVAL=30`}
 
                 {stopMode === 'partial' && (
                   <div className="border border-gray-200 rounded-lg divide-y divide-gray-100 max-h-64 overflow-y-auto">
-                    {(projectStatus?.containers || []).length === 0 ? (
+                    {stopContainers.length === 0 ? (
                       <div className="p-4 text-sm text-gray-500">
                         暂无从 Agent 上报的容器信息，无法按服务停止。
                       </div>
                     ) : (
-                      (projectStatus?.containers || []).map((container) => (
+                      stopContainers.map((container, index) => (
                         <label
-                          key={container.service}
+                          key={`${container.service}-${index}`}
                           className="flex items-center justify-between px-4 py-2.5 hover:bg-gray-50 cursor-pointer"
                         >
                           <div className="flex items-center gap-3">
@@ -4216,16 +4226,20 @@ export SHIPSMITH_FLAGS_INTERVAL=30`}
                               type="checkbox"
                               className="rounded border-gray-300"
                               checked={stopServices.includes(container.service)}
-                              disabled={container.status !== 'running'}
+                              disabled={deploying || container.status !== 'running' || !canStopService(container.service)}
                               onChange={(e) => {
+                                setStopError(null);
                                 setStopServices((prev) =>
                                   e.target.checked
-                                    ? [...prev, container.service]
+                                    ? Array.from(new Set([...prev, container.service]))
                                     : prev.filter((s) => s !== container.service)
                                 );
                               }}
                             />
                             <span className="font-mono text-sm">{container.service}</span>
+                            {!canStopService(container.service) && (
+                              <span className="text-xs text-gray-500">不在项目操作范围内</span>
+                            )}
                           </div>
                           <StatusBadge
                             status={
@@ -4283,11 +4297,31 @@ export SHIPSMITH_FLAGS_INTERVAL=30`}
                   Deploy Project
                 </h2>
                 <p className="text-sm text-gray-500 mt-1">
-                  选择部署模式，然后开始部署到所有目标。
+                  选择本次部署的服务和部署模式。
                 </p>
               </div>
 
               <div className="p-6 space-y-6">
+                <div className="space-y-3">
+                  <label className="block text-sm font-medium text-gray-700" htmlFor="deploy-scope">本次部署范围</label>
+                  <select id="deploy-scope" className="input" value={deployScope}
+                    onChange={(e) => setDeployScope(e.target.value as 'configured' | 'partial')}>
+                    <option value="configured">按项目配置部署</option>
+                    <option value="partial">只部署指定服务</option>
+                  </select>
+                  {deployScope === 'partial' && (
+                    <>
+                      <label className="block text-sm text-gray-700" htmlFor="deploy-services">服务名称（逗号分隔）</label>
+                      <input id="deploy-services" className="input" placeholder="api"
+                        value={deployServicesText} onChange={(e) => setDeployServicesText(e.target.value)} />
+                      <p className="text-sm text-gray-500">{project.service_scope === 'app'
+                        ? `可选服务：${project.app_services.join(', ')}`
+                        : '填写 Compose 中的服务名称。'}</p>
+                      <p className="text-sm text-amber-700">仅对本次部署生效，不修改项目配置；部分部署会跳过数据库迁移。</p>
+                      {!deployServicesValid && <p className="text-sm text-red-600">请填写有效且不重复的服务名称。</p>}
+                    </>
+                  )}
+                </div>
                 {targets.length > 0 && (
                   <div>
                     <h3 className="text-sm font-medium text-gray-700 mb-3">
@@ -4398,7 +4432,7 @@ export SHIPSMITH_FLAGS_INTERVAL=30`}
                 <button
                   onClick={() => handleDeploy()}
                   className="btn btn-primary"
-                  disabled={deploying}
+                  disabled={deploying || (deployScope === 'partial' && !deployServicesValid)}
                 >
                   {deploying ? (
                     <>

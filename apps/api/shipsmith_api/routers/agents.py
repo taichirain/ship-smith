@@ -15,6 +15,19 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/agents", tags=["agents"])
 
+
+@router.get('/releases/{digest}')
+async def download_agent_release(digest: str, current_agent: dict = Depends(get_current_agent)):
+    from fastapi.responses import FileResponse
+    from ..agent_release import agent_release
+    try:
+        wheel, release = agent_release()
+    except ValueError:
+        raise HTTPException(404, 'Agent release unavailable')
+    if release['sha256'] != digest:
+        raise HTTPException(404, 'Agent release changed; submit a new upgrade task')
+    return FileResponse(wheel, filename=wheel.name, media_type='application/octet-stream')
+
 TASK_LEASE_DURATION_SECONDS = 300
 
 
@@ -177,6 +190,7 @@ async def poll_task(
             "deployment_target_id": deployment_target.id,
             "project_id": deployment.project_id,
             "kind": deployment.kind,
+            "agent_release": (deployment.health_result or {}).get('agent_release') if deployment.kind == 'agent_upgrade' else None,
             "commit_hash": deployment.commit_hash,
             "target_commit_hash": None,
             "deploy_strategy": project.deploy_strategy if project else "compose-build",
@@ -615,7 +629,7 @@ async def finish_task(
         deployment.finished_at = now
         deployment.lease_expires_at = None
 
-    if overall_status in ["success", "rolled_back"]:
+    if overall_status in ["success", "rolled_back"] and deployment.kind != 'agent_upgrade':
         project_status = (
             db.query(ProjectStatus)
             .filter(ProjectStatus.project_id == project_id)

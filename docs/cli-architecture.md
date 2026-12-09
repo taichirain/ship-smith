@@ -35,7 +35,7 @@ shipsmith --json show 123
 shipsmith logout
 ```
 
-`logs` 使用部署 ID，不是项目 ID，也不是应用运行日志。`deploy --commit` 必填，接受 7–40 位十六进制 Git SHA（Agent 负责解析短 SHA；需要严格可复现时使用完整 SHA），不隐式部署分支 HEAD，不自动提交/push 本地代码。普通 deploy 不传 services，遵循服务器项目配置；不改变 profiles、迁移或服务范围。部署前读取项目详情，显示服务器、项目、环境、commit、配置服务范围并确认；非交互须 `--yes`。POST 不自动重试，防止响应丢失后重复部署。
+`logs` 使用部署 ID，不是项目 ID，也不是应用运行日志。`deploy --commit` 必填，接受 7–40 位十六进制 Git SHA（Agent 负责解析短 SHA；需要严格可复现时使用完整 SHA），不隐式部署分支 HEAD，不自动提交/push 本地代码。普通 deploy 不传 services，遵循服务器项目配置。指定 `--services api,web` 时，仅本次请求携带 services，不修改项目配置；app 范围内必须是 app_services 的子集。部分部署沿用 Agent 现有行为，跳过迁移。确认摘要显示 requested_services 和跳过迁移提示。部署前读取项目详情，显示服务器、项目、环境、commit、配置服务范围并确认；非交互须 `--yes`。POST 不自动重试，防止响应丢失后重复部署。
 
 全局参数 `--url`、`--config`、`--json` 放在子命令之前。URL 接受站点根或 `/api/v1`。等待参数 `--timeout`、`--poll-interval` 为正数，默认分别 3600 秒、2 秒。`--no-wait` 只确认排队，不代表发布成功。
 
